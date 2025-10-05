@@ -9,7 +9,10 @@ from geometry_msgs.msg import PoseStamped
 from tf_transformations import quaternion_from_euler
 from nav_msgs.msg import OccupancyGrid
 from sensor_msgs.msg import Image
+from sensor_msgs.msg import CameraInfo
 from cv_bridge import CvBridge
+from geometry_msgs.msg import TransformStamped
+from tf2_ros import TransformBroadcaster, StaticTransformBroadcaster
 
 
 class Ai2ThorBridge(Node):
@@ -43,6 +46,28 @@ class Ai2ThorBridge(Node):
         self.rgb_pub = self.create_publisher(Image, "ai2thor/rgb_thirdperson", 10)
         self.create_timer(0.1, self.publish_rgb)  # ~10 Hz; adjust for your needs
 
+        self.tf_broadcaster = TransformBroadcaster(self)
+        self.static_tf_broadcaster = StaticTransformBroadcaster(self)
+        self._broadcast_static_camera_tf()
+        self.cam_info_pub = self.create_publisher(CameraInfo, "ai2thor/camera_info", 10)
+        
+    def _make_camera_info(self) -> CameraInfo:
+        info = CameraInfo()
+        info.header.frame_id = "camera_link"
+        info.width = 640
+        info.height = 480
+        fx = fy = 0.5 * info.width / math.tan(math.radians(90) / 2.0)
+        cx = info.width / 2.0
+        cy = info.height / 2.0
+        info.k = [fx, 0.0, cx,
+                0.0, fy, cy,
+                0.0, 0.0, 1.0]
+        info.p = [fx, 0.0, cx, 0.0,
+                0.0, fy, cy, 0.0,
+                0.0, 0.0, 1.0, 0.0]
+        return info
+
+
 
     def publish_pose(self) -> None:
         event = self.controller.step(action="Pass")
@@ -67,6 +92,35 @@ class Ai2ThorBridge(Node):
 
         self.pose_pub.publish(pose)
 
+        transform = TransformStamped()
+        transform.header.stamp = pose.header.stamp
+        transform.header.frame_id = "map"
+        transform.child_frame_id = "base_link"
+        transform.transform.translation.x = pose.pose.position.x
+        transform.transform.translation.y = pose.pose.position.y
+        transform.transform.translation.z = pose.pose.position.z
+        transform.transform.rotation.x = qx
+        transform.transform.rotation.y = qy
+        transform.transform.rotation.z = qz
+        transform.transform.rotation.w = qw
+        self.tf_broadcaster.sendTransform(transform)
+
+
+    def _broadcast_static_camera_tf(self) -> None:
+        static_tf = TransformStamped()
+        static_tf.header.stamp = self.get_clock().now().to_msg()
+        static_tf.header.frame_id = "base_link"
+        static_tf.child_frame_id = "camera_link"
+        static_tf.transform.translation.x = 0.0  # offset from agent; tweak to match camera pose
+        static_tf.transform.translation.y = 0.0
+        static_tf.transform.translation.z = 1.6
+        static_tf.transform.rotation.x = 0.0
+        static_tf.transform.rotation.y = 0.0
+        static_tf.transform.rotation.z = 0.0
+        static_tf.transform.rotation.w = 1.0
+        self.static_tf_broadcaster.sendTransform(static_tf)
+
+
     def publish_map(self) -> None:
         event = self.controller.step(action="GetReachablePositions", gridSize=0.25)
         positions = event.metadata["reachablePositions"]
@@ -84,6 +138,10 @@ class Ai2ThorBridge(Node):
         grid.info.origin.position.x = -half_extent
         grid.info.origin.position.y = 0.0
         grid.info.origin.position.z = -half_extent
+        grid.info.origin.orientation.x = 0.0
+        grid.info.origin.orientation.y = 0.0
+        grid.info.origin.orientation.z = 0.0
+        grid.info.origin.orientation.w = 1.0
 
         data = np.full((height, width), -1, dtype=np.int8)    # -1 = unknown
         for pos in positions:
@@ -102,10 +160,15 @@ class Ai2ThorBridge(Node):
 
         frame = event.third_party_camera_frames[0]  # numpy array, shape (H, W, 3)
         msg = self.bridge.cv2_to_imgmsg(frame, encoding="rgb8")
-        msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = "camera_link"
-        self.rgb_pub.publish(msg)
+        now = self.get_clock().now().to_msg()
+        msg.header.stamp = now
 
+        info = self._make_camera_info()
+        info.header.stamp = now
+
+        self.rgb_pub.publish(msg)
+        self.cam_info_pub.publish(info)
 
 def main(args: Optional[list] = None) -> None:
     print("hi")
