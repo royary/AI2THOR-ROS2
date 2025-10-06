@@ -13,6 +13,16 @@ from sensor_msgs.msg import CameraInfo
 from cv_bridge import CvBridge
 from geometry_msgs.msg import TransformStamped
 from tf2_ros import TransformBroadcaster, StaticTransformBroadcaster
+from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
+from std_msgs.msg import String
+
+
+def compute_custom_observation(event):
+    pos = event.metadata["agent"]["position"]
+    x, y, z = pos["x"], pos["y"], pos["z"]
+    temperature = 4 * x + 7 * y + 10 * z
+    air_velocity = 2 * x + 2 * y + 10 * z
+    return temperature, air_velocity
 
 
 class Ai2ThorBridge(Node):
@@ -50,6 +60,52 @@ class Ai2ThorBridge(Node):
         self.static_tf_broadcaster = StaticTransformBroadcaster(self)
         self._broadcast_static_camera_tf()
         self.cam_info_pub = self.create_publisher(CameraInfo, "ai2thor/camera_info", 10)
+
+        self.sensor_pub = self.create_publisher(
+            DiagnosticArray, "ai2thor/custom_sensors", 10
+        )
+        self.create_timer(0.5, self.publish_custom_sensors)  # 2 Hz update
+
+        self.command_sub = self.create_subscription(
+            String,
+            "ai2thor/command",
+            self.handle_command,
+            10
+        )
+
+    def publish_custom_sensors(self) -> None:
+        event = self.controller.step(action="Pass")
+        temperature, air_velocity = compute_custom_observation(event)
+
+        array_msg = DiagnosticArray()
+        array_msg.header.stamp = self.get_clock().now().to_msg()
+
+        status = DiagnosticStatus()
+        status.level = DiagnosticStatus.OK
+        status.name = "ai2thor/custom_sensors"
+        status.message = ""
+
+        status.values.append(KeyValue(key="temperature",
+                                    value=f"{temperature:.3f}"))
+        status.values.append(KeyValue(key="air_velocity",
+                                    value=f"{air_velocity:.3f}"))
+
+        array_msg.status.append(status)
+        self.sensor_pub.publish(array_msg)
+
+    def handle_command(self, msg: String) -> None:
+        result = self.controller.step(action=msg.data)
+        success = result.metadata.get("lastActionSuccess", True)
+        pos = result.metadata["agent"]["position"]
+        self.get_logger().info(f"{msg.data}: success={success}, pos={pos}")
+
+        # try:
+        #     result = self.controller.step(action=msg.data)
+        #     if not result.metadata.get("lastActionSuccess", True):
+        #         self.get_logger().warn(f"Action {msg.data} failed")
+        # except Exception as exc:
+        #     self.get_logger().error(f"Step {msg.data} raised: {exc}")
+
         
     def _make_camera_info(self) -> CameraInfo:
         info = CameraInfo()
