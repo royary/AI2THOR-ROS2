@@ -1,3 +1,0 @@
-[console_scripts]
-ai2thor_bridge = ai2thor_ros.bridge_node:main
-

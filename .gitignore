@@ -1,3 +1,8 @@
 
 venv
 log
+build/
+install/
+src/ai2thor_ros/ai2thor_ros/build/
+src/ai2thor_ros/ai2thor_ros/install/
+src/ai2thor_ros/ai2thor_ros/log/
